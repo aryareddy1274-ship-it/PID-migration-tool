@@ -267,6 +267,39 @@ def flatten_entity(entity, tolerance=0.08):
     except (TypeError, ValueError, AttributeError):
         return []
 
+def write_raw_drawing_geometry(root, doc, all_approved_handles):
+    drawing = root.find("Drawing")
+    if drawing is None:
+        return
+    for entity in doc.modelspace():
+        if entity.dxftype() not in {
+            "LINE", "LWPOLYLINE", "POLYLINE",
+            "CIRCLE", "ARC", "ELLIPSE",
+        }:
+            continue
+        if entity.dxf.handle.upper() in all_approved_handles:
+            continue
+        for part in flatten_entity(entity):
+            polyline = etree.SubElement(
+                drawing, "PolyLine", NumPoints=str(len(part))
+            )
+            etree.SubElement(
+                polyline, "Presentation",
+                Layer="0", LineType="Solid", LineWeight="0.25",
+                Color="Aqua", R="0", G="1", B="1",
+            )
+            xs = [x for x, y in part]
+            ys = [y for x, y in part]
+            box = etree.SubElement(polyline, "Extent")
+            etree.SubElement(box, "Min",
+                X=f"{min(xs):.6f}", Y=f"{min(ys):.6f}", Z="0.000000")
+            etree.SubElement(box, "Max",
+                X=f"{max(xs):.6f}", Y=f"{max(ys):.6f}", Z="0.000000")
+            for x, y in part:
+                etree.SubElement(polyline, "Coordinate",
+                    X=f"{x:.6f}", Y=f"{y:.6f}", Z="0.000000")
+
+
 def block_symbol_source(insert, doc):
     """Return one block-local shape and this INSERT's placement.
 
@@ -514,15 +547,6 @@ def generate_base_xml(
             + ", ".join(sorted(missing))
         )
 
-    # Preserve loose source geometry as drawing-only graphics.
-    for entity in model:
-        if entity.dxftype() not in {
-            "LINE", "LWPOLYLINE", "POLYLINE",
-            "CIRCLE", "ARC", "ELLIPSE",
-        }:
-            continue
-        for part in flatten_entity(entity):
-            symbol_polyline(drawing, part, "0")
 
     # Preserve source text. Exact tag matches are moved under equipment
     # below, as in the previously working exporter.
@@ -1250,7 +1274,7 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
 
         from pipe_xml import add_approved_pipes
 
-        approved_pipe_rows = add_approved_pipes(
+        approved_pipe_count, pipe_handles = add_approved_pipes(
             root,
             temporary_dxf,
             review_path.parent / "pipes_REVIEW.csv",
@@ -1264,6 +1288,12 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
             flatten_entity=flatten_entity,
             symbol_registry=symbol_registry
         )
+        all_approved_handles = (
+            set(handles.keys())
+            | used_fragment_handles
+            | pipe_handles
+        )
+        write_raw_drawing_geometry(root, source_doc, all_approved_handles)
 
 
         schema = etree.XMLSchema(etree.parse(str(xsd_path)))

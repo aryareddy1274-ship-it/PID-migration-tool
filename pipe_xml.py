@@ -66,6 +66,52 @@ def vertices(entity):
         f"{entity.dxf.handle} ({kind})"
     )
 
+def chain_strokes(strokes, tolerance=0.05):
+    """Order all strokes into one continuous polyline.
+
+    Strokes that share endpoints are joined precisely.
+    Strokes separated by a gap (valve symbol between them)
+    are appended in nearest-neighbour order — the CenterLine
+    coordinates jump at the gap, which the component symbol
+    covers visually. Always returns exactly one chain so that
+    one CSV row produces one PipingNetworkSegment.
+    """
+    import math
+
+    def dist(a, b):
+        return math.hypot(a[0] - b[0], a[1] - b[1])
+
+    if not strokes:
+        return []
+
+    remaining = [(h, list(pts)) for h, pts in strokes]
+    h, pts = remaining.pop(0)
+    chain = list(pts)
+    chain_handles = [h]
+
+    while remaining:
+        best_i, best_rev, best_to_end, best_d = None, False, True, float("inf")
+        for i, (rh, rpts) in enumerate(remaining):
+            for d, rev, to_end in (
+                (dist(chain[-1], rpts[0]),  False, True),
+                (dist(chain[-1], rpts[-1]), True,  True),
+                (dist(chain[0],  rpts[-1]), False, False),
+                (dist(chain[0],  rpts[0]),  True,  False),
+            ):
+                if d < best_d:
+                    best_d, best_i, best_rev, best_to_end = d, i, rev, to_end
+
+        rh, rpts = remaining.pop(best_i)
+        chain_handles.append(rh)
+        ordered = list(reversed(rpts)) if best_rev else list(rpts)
+
+        if best_to_end:
+            chain.extend(ordered[1:] if best_d <= tolerance else ordered)
+        else:
+            chain = (ordered[:-1] if best_d <= tolerance else ordered) + chain
+
+    return [(chain_handles, chain)]
+
 
 def add_approved_pipes(
     root, dxf_path, review_path, attr_defs, symbol_registry,
@@ -173,6 +219,7 @@ def add_approved_pipes(
                 ID=system_id,
                 TagName=tag,
                 ComponentClass="PipingNetworkSystem",
+                ComponentClass="PipingNetworkSystem",
                 ComponentClassURI=SYSTEM_URI,
                 Specification=specification,
             )
@@ -209,8 +256,9 @@ def add_approved_pipes(
             )
         saved["bores"].add(bore_value)
 
-        # One XML segment per reviewed DXF entity. This preserves
-        # separate islands; it creates NO Connection elements.
+        # Collect vertices for all handles, then chain connected
+        # strokes into one CenterLine per connected group.
+        stroke_list = []
         for handle in handles:
             if handle in used_handles:
                 raise ValueError(
@@ -221,72 +269,63 @@ def add_approved_pipes(
                 raise ValueError(
                     f"{tag}: DXF handle not found: {handle}"
                 )
-            points = vertices(entity)
+            pts = vertices(entity)
             used_handles.add(handle)
-            saved["points"].extend(points)
+            saved["points"].extend(pts)
+            stroke_list.append((handle, pts))
 
+        tolerance = float(row.get("endpoint_tolerance", "0.05") or "0.05")
+        chains = chain_strokes(stroke_list, tolerance)
+
+        for chain_handles, chain_points in chains:
             segment_numbers[tag] += 1
             sequence = segment_numbers[tag]
             segment_id = f"REVIEW_PIPE_SEG_{row_number}_{sequence}"
             if segment_id in existing_ids:
-                raise ValueError(
-                    f"Duplicate XML ID: {segment_id}"
-                )
+                raise ValueError(f"Duplicate XML ID: {segment_id}")
+
             segment = etree.SubElement(
                 saved["element"], "PipingNetworkSegment",
                 ID=segment_id,
                 TagName=f"{tag}-{specification}-{bore}",
-
                 ComponentClass="PipingNetworkSegment",
                 ComponentClassURI=SEGMENT_URI,
                 Specification=specification,
             )
-            segments_by_line[(tag, handle)] = segment
+            for h in chain_handles:
+                segments_by_line[(tag, h)] = segment
 
-            extent(segment, points)
+            extent(segment, chain_points)
             presentation(segment)
             etree.SubElement(
                 segment, "PersistentID",
                 Identifier=segment_id,
                 Context=Path(dxf_path).stem,
             )
-            segment_pairs = [
-                ("Fluid", fluid),
-                ("Number", number),
-                ("Size", bore, "mm"),
-                ("Specification", specification),
-            ]
-
-            if insulation_type:
-                segment_pairs.append(
-                    ("Insulation_Table",
-                     insulation_type + insulation_thickness)
-                )
-
             segment_values = {
                 **network_values,
                 "_system_id": system_id,
                 "_segment_id": segment_id,
                 "_segment_number": f"S{sequence}",
             }
-            write_attributes(segment, "PipingNetworkSegment", "PipingNetworkSegment",
-                             segment_values, attr_defs)
-
-
+            write_attributes(
+                segment, "PipingNetworkSegment",
+                "PipingNetworkSegment", segment_values, attr_defs,
+            )
             centerline = etree.SubElement(
-
                 segment, "CenterLine",
-                NumPoints=str(len(points)),
+                NumPoints=str(len(chain_points)),
             )
             presentation(centerline)
-            extent(centerline, points)
-            for x, y in points:
+            extent(centerline, chain_points)
+            for x, y in chain_points:
                 point(centerline, "Coordinate", x, y)
 
             etree.SubElement(
                 segment, "NominalDiameter",
                 Value=f"{bore_value:.6f}", Units="mm",
             )
+
 
     for saved in systems.values():
         system = saved["element"]
@@ -330,8 +369,9 @@ def add_approved_pipes(
                 Value=f"{next(iter(saved['bores'])):.6f}",
                 Units="mm",
             )
+    component_handles = set()
     if component_review_path is not None:
-        add_approved_components(
+        _, component_handles = add_approved_components(
             root=root,
             doc=doc,
             dxf_path=Path(dxf_path),
@@ -343,8 +383,10 @@ def add_approved_pipes(
             symbol_registry=symbol_registry,
             attr_defs=attr_defs,
         )
+        used_handles.update(component_handles)
 
-    return len(rows)
+    return len(rows), used_handles
+
 def add_approved_components(
     root, doc, dxf_path, review_path, mapping_path,
     segments_by_line, add_symbol, flatten_entity, symbol_registry, attr_defs, 
@@ -592,4 +634,4 @@ def add_approved_components(
         )
         count += 1
 
-    return count
+    return count, used_geometry
