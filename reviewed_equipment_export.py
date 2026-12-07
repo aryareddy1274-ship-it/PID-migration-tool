@@ -583,12 +583,21 @@ def generate_base_xml(
 
     for equipment in root.findall("Equipment"):
         tag = equipment.get("TagName", "")
-        match = re.fullmatch(r"([A-Za-z]+)([0-9]+)", tag)
+        # If tag has a hyphen, split there
+        match = re.search(r"^(.*)-(\d+)$", tag)
+        if not match:
+            # No hyphen — split trailing digits from the rest
+            match = re.search(r"^(.*?)(\d+)$", tag)
+        if not match:
+            raise ValueError(f"Cannot parse tag: {tag}")
+        prefix, number = match.groups()
+
         if not match:
             raise ValueError(
                 f"Approved equipment tag needs reviewed parsing: {tag}"
             )
         prefix, number = match.groups()
+
         component_name = equipment.get("ComponentName")
         equipment.set("StockNumber", component_name)
 
@@ -1116,7 +1125,15 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                 raise ValueError(
                     f"Fragmented group {tag}: unverified class/URI"
                 )
-            match = re.fullmatch(r"([A-Za-z]+)([0-9]+)", tag)
+            # If tag has a hyphen, split there
+            match = re.search(r"^(.*)-(\d+)$", tag)
+            if not match:
+                # No hyphen — split trailing digits from the rest
+                match = re.search(r"^(.*?)(\d+)$", tag)
+            if not match:
+                raise ValueError(f"Cannot parse tag: {tag}")
+            prefix, number = match.groups()
+
             if not match:
                 raise ValueError(
                     f"Fragmented group needs reviewed tag parsing: {tag}"
@@ -1241,7 +1258,15 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                         )
         for equipment in root.findall("Equipment"):
             tag = equipment.get("TagName", "")
-            match = re.fullmatch(r"([A-Za-z]+)([0-9]+)", tag)
+            # If tag has a hyphen, split there
+            match = re.search(r"^(.*)-(\d+)$", tag)
+            if not match:
+                # No hyphen — split trailing digits from the rest
+                match = re.search(r"^(.*?)(\d+)$", tag)
+            if not match:
+                raise ValueError(f"Cannot parse tag: {tag}")
+            prefix, number = match.groups()
+
             if not match:
                 continue
             prefix, number = match.groups()

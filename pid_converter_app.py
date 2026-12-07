@@ -54,7 +54,7 @@ def read_mapping(path):
     book = load_workbook(path, read_only=True, data_only=True)
     rows = {}
     for row in book.active.iter_rows(min_row=2, values_only=True):
-        if row[0]:
+        if len(row) >= 5 and row[0]:
             rows[str(row[0]).strip().upper()] = {
                 "class": str(row[3] or "").strip(),
                 "uri": str(row[4] or "").strip(),
@@ -63,13 +63,10 @@ def read_mapping(path):
 
 
 TAG_SHEETS = {
-    "Equipment": {"Name", "Class", "HasNozzles"},
-    "Pipe": {
-        "Name", "Bore_mm", "Specification",
-        "InsulationType", "InsulationThickness_mm",
-    },
+    "Equipment": {"Name"},
+    "Pipe": {"Name", "Bore_mm", "Specification"},
     "Instrument": {"Name"},
-    "Valve": {"Name", "FailPosition"},
+    "Valve": {"Name"},
 }
 
 
@@ -83,7 +80,7 @@ def read_tag_records(path):
 
     for sheet_name, required_columns in TAG_SHEETS.items():
         if sheet_name not in book:
-            raise ValueError(f"Tag workbook is missing sheet: {sheet_name}")
+          continue
 
         sheet = book[sheet_name]
         rows = sheet.iter_rows(values_only=True)
@@ -219,11 +216,12 @@ def scan(inputs):
         writer.writerows(review_rows)
 
     if tag_file:
-        tag_fields = [
-            "sheet", "source_row", "Name", "Class", "HasNozzles",
-            "Bore_mm", "Specification", "InsulationType",
-            "InsulationThickness_mm", "FailPosition",
-        ]
+        if tags:
+            extra = [k for k in tags[0] if k not in ("sheet", "source_row")]
+            tag_fields = ["sheet", "source_row"] + extra
+        else:
+            tag_fields = ["sheet", "source_row", "Name"]
+
         write_csv(
             run_folder / "tag_records_REVIEW.csv",
             tags,

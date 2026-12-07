@@ -122,7 +122,7 @@ def add_approved_pipes(
 ):
     review_path = Path(review_path)
     if not review_path.is_file():
-        return 0
+        return 0, set()
 
     with review_path.open(
         newline="", encoding="utf-8-sig"
@@ -133,7 +133,7 @@ def add_approved_pipes(
             == "APPROVED"
         ]
     if not rows:
-        return 0
+        return 0, set()
 
     doc = ezdxf.readfile(str(dxf_path))
     by_handle = {
@@ -197,19 +197,18 @@ def add_approved_pipes(
             )
         fluid, number = match.groups()
 
-        insulation_type = row.get("InsulationType", "").strip()
-        insulation_thickness = row.get("InsulationThickness_mm", "").strip()
-
+        # Every column in the tag registry row is passed through.
+        # attribute_writer picks up whichever ones match a source_field
+        # in PID Attributes.xlsx — no column names hardcoded here.
         network_values = {
-            "Fluid": fluid,
-            "Number": number,
-            "Bore_mm": bore,
-            "Specification": specification,
-            "InsulationType+InsulationThickness_mm": (
-                insulation_type + insulation_thickness
-                if insulation_type else ""
-            ),
-        }        
+            key: value.strip() if isinstance(value, str) else str(value or "")
+            for key, value in row.items()
+        }
+        network_values["Fluid"] = fluid
+        network_values["Number"] = number
+        network_values["Bore_mm"] = bore
+        network_values["Specification"] = specification
+                
         if tag not in systems:
             system_id = f"REVIEW_PIPE_SYSTEM_{len(systems) + 1}"
             if system_id in existing_ids:
@@ -218,7 +217,6 @@ def add_approved_pipes(
                 "PipingNetworkSystem",
                 ID=system_id,
                 TagName=tag,
-                ComponentClass="PipingNetworkSystem",
                 ComponentClass="PipingNetworkSystem",
                 ComponentClassURI=SYSTEM_URI,
                 Specification=specification,

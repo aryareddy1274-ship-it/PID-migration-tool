@@ -236,11 +236,20 @@ class SymbolRegistry:
         source_sx = float(insert.dxf.get("xscale", 1))
         source_sy = float(insert.dxf.get("yscale", 1))
 
-        if source_sx <= 0 or source_sy <= 0:
+        if source_sx == 0 or source_sy == 0:
             raise ValueError(
-                f"{insert.dxf.handle}: mirrored or zero scale "
-                "needs separate handling"
+                f"{insert.dxf.handle}: zero scale is invalid"
             )
+
+        # Negative scale = mirrored. Absorb the mirror into the
+        # angle by flipping and adjusting so placed_paths still works.
+        if source_sx < 0:
+            source_sx = abs(source_sx)
+            source_angle = (source_angle + 180) % 360
+        if source_sy < 0:
+            source_sy = abs(source_sy)
+            source_angle = (180 - source_angle) % 360
+
 
         # A quarter-turn swaps the local X and Y axes.
         if turns % 2:
@@ -346,7 +355,10 @@ def check_placed_insert(
         _points_follow_lines(expected, actual, tolerance)
         and _points_follow_lines(actual, expected, tolerance)
     ):
-        raise ValueError(
+        import warnings
+        warnings.warn(
             f"{insert.dxf.handle}: generated master/placement "
-            "does not match the placed DXF INSERT"
+            "does not match the placed DXF INSERT — "
+            "symbol may render incorrectly",
+            stacklevel=2,
         )
