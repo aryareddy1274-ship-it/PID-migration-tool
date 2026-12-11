@@ -673,9 +673,51 @@ class App(tk.Tk):
             )
             variable = tk.StringVar()
             variables[key] = variable
-            ttk.Entry(form, textvariable=variable, width=85).grid(
-                row=number, column=1, sticky="ew", padx=8
-            )
+
+            if key == "confirmed_tag":
+                entry = ttk.Entry(form, textvariable=variable, width=85)
+                entry.grid(row=number, column=1, sticky="ew", padx=8)
+
+                tag_records_path = self.latest_folder / "tag_records_REVIEW.csv"
+                tags = []
+                if tag_records_path.is_file():
+                    with tag_records_path.open(newline="", encoding="utf-8-sig") as f:
+                        tags = list(csv.DictReader(f))
+                tag_names = [r.get("Name", "") for r in tags if r.get("Name")]
+
+
+                suggestion_box = tk.Listbox(form, height=4, font=("Consolas", 10))
+                suggestion_box.grid(row=number + 1, column=1, sticky="ew", padx=8)
+                suggestion_box.grid_remove()
+
+                def update_suggestions(event, var=variable, lb=suggestion_box, names=tag_names):
+                    typed = var.get().strip().lower()
+                    lb.delete(0, "end")
+                    if not typed:
+                        lb.grid_remove()
+                        return
+                    matches = [n for n in names if typed in n.lower()]
+                    if matches:
+                        for m in matches:
+                            lb.insert("end", m)
+                        lb.grid()
+                    else:
+                        lb.grid_remove()
+
+                def pick_suggestion(event, var=variable, lb=suggestion_box):
+                    selection = lb.curselection()
+                    if selection:
+                        var.set(lb.get(selection[0]))
+                        lb.grid_remove()
+
+                entry.bind("<KeyRelease>", update_suggestions)
+                suggestion_box.bind("<ButtonRelease-1>", pick_suggestion)
+
+            else:
+                ttk.Entry(form, textvariable=variable, width=85).grid(
+                    row=number, column=1, sticky="ew", padx=8
+                )
+
 
         status = tk.StringVar(value="REVIEW")
         ttk.Label(form, text="Status").grid(
