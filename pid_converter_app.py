@@ -541,92 +541,80 @@ class App(tk.Tk):
             for insert in preview_doc.modelspace().query("INSERT")
         }
 
-        def draw_selected_block(event=None):
+        
+        canvas_id_to_idx = {}
+
+        def draw_all(event=None):
             preview.delete("all")
-            selection = table.selection()
-            if not selection:
-                return
-
-            row = rows[int(selection[0])]
-            selected_handle = row["source_handle"].strip().upper()
-            selected_insert = preview_inserts.get(selected_handle)
-            if selected_insert is None:
-                preview.create_text(
-                    10, 10, anchor="nw",
-                    text=f"INSERT {selected_handle} not found in selected DXF",
-                    fill="red",
-                )
-                return
-
-            # Draw the whole modelspace for spatial context.
-            drawable = []
+            canvas_id_to_idx.clear()
+            all_points = []
+            entity_data = []
             for entity in preview_doc.modelspace():
+                h = entity.dxf.handle.upper()
                 if entity.dxftype() == "INSERT":
                     paths = []
                     for virtual in entity.virtual_entities():
                         paths.extend(flatten_entity(virtual))
+                    is_insert = True
                 else:
                     paths = flatten_entity(entity)
-
+                    is_insert = False
                 for part in paths:
                     if len(part) >= 2:
-                        drawable.append((
-                            entity.dxf.handle.upper(),
-                            part,
-                        ))
-
-            if not drawable:
+                        all_points.extend(part)
+                        entity_data.append((h, part, is_insert))
+            if not all_points:
                 return
-
-            points = [
-                point for _, part in drawable for point in part
-            ]
-            min_x = min(x for x, y in points)
-            max_x = max(x for x, y in points)
-            min_y = min(y for x, y in points)
-            max_y = max(y for x, y in points)
-
-            width = max(preview.winfo_width(), 400)
-            height = max(preview.winfo_height(), 220)
+            min_x = min(x for x, y in all_points)
+            max_x = max(x for x, y in all_points)
+            min_y = min(y for x, y in all_points)
+            max_y = max(y for x, y in all_points)
+            w = max(preview.winfo_width(), 400)
+            h_px = max(preview.winfo_height(), 220)
             margin = 15
             scale = min(
-                (width - 2 * margin) / max(max_x - min_x, 1),
-                (height - 2 * margin) / max(max_y - min_y, 1),
+                (w - 2 * margin) / max(max_x - min_x, 1),
+                (h_px - 2 * margin) / max(max_y - min_y, 1),
             )
-
-            def coordinates(part):
-                result = []
+            handle_to_idx = {
+                r["source_handle"].strip().upper(): idx
+                for idx, r in enumerate(rows)
+            }
+            for handle, part, is_insert in entity_data:
+                coords = []
                 for x, y in part:
-                    result.extend((
+                    coords.extend((
                         margin + (x - min_x) * scale,
-                        height - margin - (y - min_y) * scale,
+                        h_px - margin - (y - min_y) * scale,
                     ))
-                return result
+                color = "#777777" if is_insert else "#c0c0c0"
+                cid = preview.create_line(*coords, fill=color, width=1)
+                if is_insert and handle in handle_to_idx:
+                    canvas_id_to_idx[cid] = handle_to_idx[handle]
+            highlight()        
 
-            # Other drawing geometry stays grey.
-            for handle, part in drawable:
-                if handle != selected_handle:
-                    preview.create_line(
-                        *coordinates(part),
-                        fill="#c0c0c0", width=1,
-                    )
-
-            # Draw the selected block last, on top of its surroundings.
-            for handle, part in drawable:
-                if handle == selected_handle:
-                    preview.create_line(
-                        *coordinates(part),
-                        fill="red", width=3,
-                    )
-
-            preview.create_text(
-                10, 10, anchor="nw",
-                text=(
-                    f'Selected: {selected_handle} | '
-                    f'{selected_insert.dxf.name}'
-                ),
-                fill="black",
+        def highlight(event=None):
+            selection = table.selection()
+            sel_handle = (
+                rows[int(selection[0])]["source_handle"].strip().upper()
+                if selection else None
             )
+            for cid, idx in canvas_id_to_idx.items():
+                handle = rows[idx]["source_handle"].strip().upper()
+                status = rows[idx].get("review_status", "").strip().upper()
+                if handle == sel_handle:
+                    color, width = "red", 3
+                elif status == "APPROVED":
+                    color, width = "#00aa00", 2
+                else:
+                    color, width = "#777777", 1
+                preview.itemconfigure(cid, fill=color, width=width)
+                if handle == sel_handle:
+                    preview.tag_raise(cid)
+
+
+            
+
         def zoom_preview(event):
             if not event.delta:
                 return
@@ -645,6 +633,23 @@ class App(tk.Tk):
         preview.bind("<MouseWheel>", zoom_preview)
         preview.bind("<ButtonPress-2>", start_preview_pan)
         preview.bind("<B2-Motion>", pan_preview)
+        def on_canvas_click(event):
+            cx = preview.canvasx(event.x)
+            cy = preview.canvasy(event.y)
+            closest = preview.find_closest(cx, cy)
+            if not closest:
+                return
+            cid = closest[0]
+            if cid not in canvas_id_to_idx:
+                return
+            idx = canvas_id_to_idx[cid]
+            table.selection_set(str(idx))
+            table.see(str(idx))
+            load_selected()
+            highlight()
+
+
+        preview.bind("<Button-1>", on_canvas_click)
 
 
 
@@ -728,6 +733,12 @@ class App(tk.Tk):
             values=("REVIEW", "APPROVED"),
             state="readonly", width=20,
         ).grid(row=3, column=1, sticky="w", padx=8)
+        lock_fields = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            form, text="Lock class / URI / status for batch entry",
+            variable=lock_fields,
+        ).grid(row=5, column=2, columnspan=2, sticky="w", padx=(20, 5))
+
         item_kind = tk.StringVar(value="Equipment")
         ttk.Label(form, text="Item kind").grid(
             row=3, column=2, sticky="w", padx=(20, 5)
@@ -782,11 +793,16 @@ class App(tk.Tk):
         def load_selected(event=None):
             index = selected_index()
             row = rows[index]
-            for key, variable in variables.items():
-                variable.set(row.get(key, ""))
-            status.set(row.get("review_status", "REVIEW"))
-            item_kind.set(row.get("item_kind") or "Equipment")
+            # Always load tag and loop tag
+            variables["confirmed_tag"].set(row.get("confirmed_tag", ""))
             loop_tag.set(row.get("loop_tag") or "")
+            # Only load class/uri/status if not locked
+            if not lock_fields.get():
+                variables["confirmed_class"].set(row.get("confirmed_class", ""))
+                variables["confirmed_uri"].set(row.get("confirmed_uri", ""))
+                status.set(row.get("review_status", "REVIEW"))
+                item_kind.set(row.get("item_kind") or "Equipment")
+
 
 
 
@@ -847,7 +863,9 @@ class App(tk.Tk):
                 )
 
         table.bind("<<TreeviewSelect>>", load_selected)
-        table.bind("<<TreeviewSelect>>", draw_selected_block, add="+")
+        table.bind("<<TreeviewSelect>>", highlight, add="+")
+        preview.bind("<Configure>", draw_all)
+
 
         ttk.Button(
             form, text="Apply to selected row",

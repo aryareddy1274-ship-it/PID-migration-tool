@@ -584,13 +584,11 @@ def generate_base_xml(
     for equipment in root.findall("Equipment"):
         tag = equipment.get("TagName", "")
         # If tag has a hyphen, split there
-        match = re.search(r"^(.*)-(\d+)$", tag)
-        if not match:
-            # No hyphen — split trailing digits from the rest
-            match = re.search(r"^(.*?)(\d+)$", tag)
+        match = re.search(r"^(.*)-([^-]+)$", tag)
         if not match:
             raise ValueError(f"Cannot parse tag: {tag}")
         prefix, number = match.groups()
+
 
         if not match:
             raise ValueError(
@@ -963,6 +961,15 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
             raise FileNotFoundError(path)
     from attribute_writer import load_definitions, write_attributes
     attr_defs, attr_warnings = load_definitions(attr_workbook_path)
+    tag_records_path = review_path.parent / "tag_records_REVIEW.csv"
+    tag_records_by_name = {}
+    if tag_records_path.is_file():
+        with tag_records_path.open(newline="", encoding="utf-8-sig") as f:
+            for rec in csv.DictReader(f):
+                name = rec.get("Name", "").strip()
+                if name:
+                    tag_records_by_name[name] = rec
+
 
     if output_path.exists():
         raise FileExistsError(
@@ -1126,13 +1133,11 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                     f"Fragmented group {tag}: unverified class/URI"
                 )
             # If tag has a hyphen, split there
-            match = re.search(r"^(.*)-(\d+)$", tag)
-            if not match:
-                # No hyphen — split trailing digits from the rest
-                match = re.search(r"^(.*?)(\d+)$", tag)
+            match = re.search(r"^(.*)-([^-]+)$", tag)
             if not match:
                 raise ValueError(f"Cannot parse tag: {tag}")
             prefix, number = match.groups()
+
 
             if not match:
                 raise ValueError(
@@ -1201,8 +1206,17 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                 "TagType": prefix,
                 "_component_name": component_name,
             }
-            write_attributes(equipment, "Equipment", class_name,
-                             frag_values, attr_defs)
+            tag_rec = tag_records_by_name.get(tag, {})
+            frag_values.update({k: v for k, v in tag_rec.items() if v})
+
+            
+            write_attributes(equipment, "Equipment", "Equipment",
+                frag_values, attr_defs)
+            if class_name != "Equipment":
+                write_attributes(equipment, class_name, class_name,
+                    frag_values, attr_defs,
+                    exclude_sets=["DexpiAttributes"])
+
 
             etree.SubElement(
                 equipment, "PersistentID",
@@ -1259,10 +1273,7 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
         for equipment in root.findall("Equipment"):
             tag = equipment.get("TagName", "")
             # If tag has a hyphen, split there
-            match = re.search(r"^(.*)-(\d+)$", tag)
-            if not match:
-                # No hyphen — split trailing digits from the rest
-                match = re.search(r"^(.*?)(\d+)$", tag)
+            match = re.search(r"^(.*)-([^-]+)$", tag)
             if not match:
                 raise ValueError(f"Cannot parse tag: {tag}")
             prefix, number = match.groups()
@@ -1277,8 +1288,17 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                 "TagType": prefix,
                 "_component_name": component_name,
             }
-            write_attributes(equipment, "Equipment", class_name,
-                             equip_values, attr_defs)
+            tag_rec = tag_records_by_name.get(tag, {})
+            equip_values.update({k: v for k, v in tag_rec.items() if v})
+
+
+            write_attributes(equipment, "Equipment", "Equipment",
+                            equip_values, attr_defs)
+            if class_name != "Equipment":
+                write_attributes(equipment, class_name, class_name,
+                                equip_values, attr_defs,
+                                exclude_sets=["DexpiAttributes"])
+
 
         approved_nozzles = add_approved_nozzles(
             root,

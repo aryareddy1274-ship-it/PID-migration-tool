@@ -87,8 +87,13 @@ def _resolve(row, values):
     return value or None
 
 
-def write_attributes(parent, class_name, attribute_set, values, definitions):
+def write_attributes(parent, class_name, attribute_set, values, definitions,
+                     exclude_sets=None):
+    exclude = set(exclude_sets or [])
+
     for set_name in (attribute_set, "DexpiAttributes"):
+        if set_name in exclude:
+            continue
         rows = definitions.get((class_name, set_name), [])
         resolved = [(row, _resolve(row, values) or "") for row in rows]
 
