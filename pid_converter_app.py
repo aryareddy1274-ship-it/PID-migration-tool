@@ -50,16 +50,6 @@ def flatten_entity(entity, tolerance=0.08):
     except (TypeError, ValueError, AttributeError):
         return []
 
-def read_mapping(path):
-    book = load_workbook(path, read_only=True, data_only=True)
-    rows = {}
-    for row in book.active.iter_rows(min_row=2, values_only=True):
-        if len(row) >= 5 and row[0]:
-            rows[str(row[0]).strip().upper()] = {
-                "class": str(row[3] or "").strip(),
-                "uri": str(row[4] or "").strip(),
-            }
-    return rows
 
 
 TAG_SHEETS = {
@@ -216,17 +206,20 @@ def scan(inputs):
         writer.writerows(review_rows)
 
     if tag_file:
-        if tags:
-            extra = [k for k in tags[0] if k not in ("sheet", "source_row")]
-            tag_fields = ["sheet", "source_row"] + extra
-        else:
-            tag_fields = ["sheet", "source_row", "Name"]
+          tag_fields = ["sheet", "source_row"]
+          for record in tags:
+              for key in record:
+                  if key not in tag_fields:
+                      tag_fields.append(key)
 
-        write_csv(
-            run_folder / "tag_records_REVIEW.csv",
-            tags,
-            tag_fields,
-        )
+          if "Name" not in tag_fields:
+              tag_fields.append("Name")
+
+          write_csv(
+              run_folder / "tag_records_REVIEW.csv",
+              tags,
+              tag_fields,
+          )
 
     all_handles = sorted(set(dxf_by_handle) | set(dwg_by_handle))
     if dwg:
@@ -292,18 +285,21 @@ def scan(inputs):
     )
     return run_folder, "\n".join(report_lines)
 
+def read_mapping(path):
+    return {}
+
 def mapping_rows(path, class_filter=None):
     book = load_workbook(path, read_only=True, data_only=True)
     result = []
 
     try:
         for row in book.active.iter_rows(min_row=2, values_only=True):
-            if len(row) < 5:
+            if len(row) < 3:
                 continue
 
             symbol = str(row[0] or "").strip()
-            class_name = str(row[3] or "").strip()
-            uri = str(row[4] or "").strip()
+            class_name = str(row[1] or "").strip()
+            uri = str(row[2] or "").strip()
             if not class_name or not uri:
                 continue
             if class_filter and not class_filter(class_name):
@@ -437,6 +433,11 @@ class App(tk.Tk):
             panel, text="Review pipe linework",
             command=self.open_pipe_review,
         ).grid(row=10, column=0, sticky="w", pady=5)
+        
+        ttk.Button(
+        panel, text="Rescan and merge",
+        command=self.rescan_and_merge,
+        ).grid(row=10, column=2, sticky="e", pady=5)
 
 
     def run_scan(self):
@@ -483,6 +484,165 @@ class App(tk.Tk):
             "Review decisions in this folder will be used for export."
         )
 
+    def reconcile_dxf(self):
+        review_path = self.latest_folder / "placed_symbols_REVIEW.csv"
+        if not review_path.is_file():
+            return 0, [], []
+
+        dxf = Path(self.fields["DXF"].get().strip())
+        if not dxf.is_file():
+            return 0, [], []
+
+        with review_path.open(newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            fields = reader.fieldnames
+            old_rows = list(reader)
+
+        old_by_handle = {
+            r["source_handle"].strip().upper(): r
+            for r in old_rows
+        }
+
+        doc = ezdxf.readfile(str(dxf))
+        current_handles = {}
+        new_rows = []
+
+        for entity in doc.modelspace().query("INSERT"):
+            handle = norm_handle(entity.dxf.handle)
+            block = entity.dxf.name
+            point = entity.dxf.insert
+            current_handles[handle] = entity
+
+            if handle in old_by_handle:
+                row = old_by_handle[handle].copy()
+                row["block_name"] = block
+                row["x"] = str(point.x)
+                row["y"] = str(point.y)
+            else:
+                attributes = {
+                    a.dxf.tag: a.dxf.text for a in entity.attribs
+                }
+                row = {
+                    "source_dxf": dxf.name,
+                    "source_handle": handle,
+                    "block_name": block,
+                    "x": point.x,
+                    "y": point.y,
+                    "layer": entity.dxf.get("layer", ""),
+                    "source_attributes": repr(attributes),
+                    "also_in_dwg_by_handle": "NOT_CHECKED",
+                    "exact_workbook_match": "",
+                    "candidate_class": "",
+                    "candidate_uri": "",
+                    "confirmed_tag": "",
+                    "confirmed_class": "",
+                    "confirmed_uri": "",
+                    "review_status": "REVIEW",
+                    "item_kind": "Equipment",
+                    "loop_tag": "",
+                }
+            new_rows.append(row)
+
+        added = sum(
+            1 for r in new_rows
+            if r["source_handle"].strip().upper() not in old_by_handle
+        )
+
+        approved_old = [
+            r for r in old_rows
+            if r.get("review_status", "").strip().upper() == "APPROVED"
+        ]
+        missing_approved = [
+            r for r in approved_old
+            if r["source_handle"].strip().upper() not in current_handles
+        ]
+
+        if approved_old and len(missing_approved) > len(approved_old) * 0.5:
+            raise ValueError(
+                f"{len(missing_approved)} of {len(approved_old)} approved "
+                "blocks are missing from the DXF."
+                "You may have selected the wrong DXF file."
+            )
+
+        orphaned_nozzles = []
+        nozzle_path = self.latest_folder / "nozzles_REVIEW.csv"
+        if nozzle_path.is_file():
+            with nozzle_path.open(newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    h = row.get("source_handle", "").strip().upper()
+                    if (
+                        row.get("review_status", "").strip().upper()
+                        == "APPROVED"
+                        and h not in current_handles
+                    ):
+                        orphaned_nozzles.append(
+                            f"{row.get('nozzle_name', "?")}"
+                            f" (handle {h},"
+                            f" owner {row.get('owner_tag', "?")})"
+                        )
+
+        tmp = review_path.with_name(review_path.name + ".tmp")
+        with tmp.open("w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(
+                f, fieldnames=fields, extrasaction="ignore"
+            )
+            writer.writeheader()
+            writer.writerows(new_rows)
+        tmp.replace(review_path)
+
+        return added, missing_approved, orphaned_nozzles
+
+    def rescan_and_merge(self):
+        if not hasattr(self, "latest_folder"):
+            messagebox.showerror(
+                "No run",
+                "Open an existing scan folder first.",
+            )
+            return
+        try:
+            added, missing_approved, orphaned_nozzles = (
+                self.reconcile_dxf()
+            )
+        except ValueError as error:
+            messagebox.showerror("Wrong DXF?", str(error))
+            return
+        except Exception:
+            details = traceback.format_exc()
+            self.output.delete("1.0", "end")
+            self.output.insert("end", details)
+            messagebox.showerror(
+                "Rescan failed", "See the app window for details."
+            )
+            return
+
+        lines = [f"New blocks added: {added}"]
+
+        if missing_approved:
+            lines.append(
+                f"\nDeleted approved blocks ({len(missing_approved)}):"
+            )
+            for r in missing_approved:
+                lines.append(
+                    f"  • {r.get('confirmed_tag', "?")}"
+                    f" — {r['block_name']}"
+                    f" (handle {r['source_handle']})"
+                )
+
+        if orphaned_nozzles:
+            lines.append(
+                f"\nOrphaned nozzle assignments "
+                f"({len(orphaned_nozzles)}):"
+            )
+            for n in orphaned_nozzles:
+                lines.append(f"  • {n}")
+
+        if not missing_approved and not orphaned_nozzles and added == 0:
+            lines = ["No changes detected. DXF matches existing scan."]
+
+        messagebox.showinfo(
+            "Rescan and merge complete", "\n".join(lines)
+        )
+
     def open_review(self):
         if not hasattr(self, "latest_folder"):
             messagebox.showerror(
@@ -490,7 +650,43 @@ class App(tk.Tk):
                 "Scan first or open an existing scan folder.",
             )
             return
-
+        try:
+            added, missing_approved, orphaned_nozzles = (
+                self.reconcile_dxf()
+            )
+        except ValueError as error:
+            messagebox.showerror("Wrong DXF?", str(error))
+            return
+        except Exception:
+            pass  # never block the dialog for reconcile errors
+        else:
+            warnings = []
+            if added:
+                warnings.append(
+                    f"{added} new block(s) added for review."
+                )
+            if missing_approved:
+                warnings.append(
+                    "The following approved blocks no longer exist "
+                    "in the DXF:"
+                )
+                for r in missing_approved:
+                    warnings.append(
+                        f"  \u2022{r.get('confirmed_tag', "?")}"
+                        f"  \u2014{r['block_name']}"
+                        f" (handle {r['source_handle']})"
+                    )
+            if orphaned_nozzles:
+                warnings.append(
+                    "The following nozzle assignments reference "
+                    "blocks no longer in the DXF:"
+                )
+                for n in orphaned_nozzles:
+                    warnings.append(f"  • {n}")
+            if warnings:
+                messagebox.showwarning(
+                    "DXF changes detected", "".join(warnings)
+                )
         path = self.latest_folder / "placed_symbols_REVIEW.csv"
         with path.open(newline="", encoding="utf-8-sig") as file:
             reader = csv.DictReader(file)

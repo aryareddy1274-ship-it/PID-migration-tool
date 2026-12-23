@@ -188,17 +188,67 @@ def open_pipe_review(app):
     bounds = min(xs), max(xs), min(ys), max(ys)
     drawn_ids = {}
 
+    def load_approved_handles():
+        approved = set()
+        path = app.latest_folder / "pipes_REVIEW.csv"
+        if path.is_file():
+            with path.open(newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    if row.get("review_status","").strip().upper() == "APPROVED":
+                        for h in row["geometry_handles"].split("|"):
+                            approved.add(h.strip().upper())
+        return approved
+
+    approved_pipe_handles = load_approved_handles()
+
+    def build_handle_map():
+        handle_map = {}
+        path = app.latest_folder / "pipes_REVIEW.csv"
+        if path.is_file():
+            with path.open(newline="", encoding="utf-8-sig") as f:
+                for row in csv.DictReader(f):
+                    if row.get("review_status","").strip().upper() == "APPROVED":
+                        for h in row["geometry_handles"].split("|"):
+                            handle_map[h.strip().upper()] = row
+        return handle_map
+
+    handle_to_pipe = build_handle_map()
+
+
     def highlight(event=None):
         selected = set(map(int, listing.curselection()))
         for index, canvas_id in drawn_ids.items():
-            active = index in selected
-            canvas.itemconfigure(
-                canvas_id,
-                fill="red" if active else "#888888",
-                width=3 if active else 1,
-            )
-            if active:
+            handle = lines[index]["handle"]
+            if index in selected:
+                color, width = "red", 3
+            elif handle in approved_pipe_handles:
+                color, width = "#00aa00", 2
+            else:
+                color, width = "#888888", 1
+            canvas.itemconfigure(canvas_id, fill=color, width=width)
+            if index in selected:
                 canvas.tag_raise(canvas_id)
+        update_info_panel()
+
+    def update_info_panel():
+        selected = list(listing.curselection())
+        if not selected:
+            info_tag.set("")
+            info_bore.set("")
+            info_spec.set("")
+            return
+        handle = lines[selected[-1]]["handle"]
+        row = handle_to_pipe.get(handle)
+        if row:
+            bore = row.get("Bore_mm", "")
+            info_tag.set(row.get("pipe_tag", ""))
+            info_bore.set(f"{bore} mm" if bore else "")
+            info_spec.set(row.get("Specification", ""))
+        else:
+            info_tag.set("")
+            info_bore.set("")
+            info_spec.set("")
+
 
     def draw(event=None):
         width = max(canvas.winfo_width(), 100)
@@ -425,8 +475,85 @@ def open_pipe_review(app):
             f"Saved to: {path}",
             parent=window,
         )
+        approved_pipe_handles.clear()
+        approved_pipe_handles.update(load_approved_handles())
+        handle_to_pipe.clear()
+        handle_to_pipe.update(build_handle_map())
         listing.selection_clear(0, "end")
         highlight()
+
+    def unassign_selection():
+        chosen_indexes = listing.curselection()
+        if not chosen_indexes:
+            messagebox.showerror(
+                "Nothing selected",
+                "Select the lines you want to unassign.",
+                parent=window,
+            )
+            return
+
+        selected_handles = {
+            lines[i]["handle"] for i in chosen_indexes
+        }
+
+        path = app.latest_folder / "pipes_REVIEW.csv"
+        if not path.is_file():
+            return
+
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            previous = list(csv.DictReader(f))
+
+        to_remove = [
+            row for row in previous
+            if row.get("review_status", "").strip().upper()
+            == "APPROVED"
+            and {
+                h.strip().upper()
+                for h in row["geometry_handles"].split("|")
+                if h.strip()
+            } & selected_handles
+        ]
+
+        if not to_remove:
+            messagebox.showinfo(
+                "Not assigned",
+                "None of the selected lines belong to an approved pipe.",
+                parent=window,
+            )
+            return
+
+        tags = ", ".join(r["pipe_tag"] for r in to_remove)
+        if not messagebox.askyesno(
+            "Confirm unassign",
+            f"This will remove the following approved pipe "
+            f"assignment(s):\n\n{tags}\n\nContinue?",
+            parent=window,
+        ):
+            return
+
+        remove_ids = {id(r) for r in to_remove}
+        updated = [r for r in previous if id(r) not in remove_ids]
+
+        tmp = path.with_suffix(".csv.tmp")
+        with tmp.open("w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=COLUMNS)
+            writer.writeheader()
+            writer.writerows(updated)
+        tmp.replace(path)
+
+        approved_pipe_handles.clear()
+        approved_pipe_handles.update(load_approved_handles())
+        handle_to_pipe.clear()
+        handle_to_pipe.update(build_handle_map())
+        listing.selection_clear(0, "end")
+        highlight()
+        messagebox.showinfo(
+            "Unassigned",
+            f"Removed {len(to_remove)} pipe assignment(s): {tags}",
+            parent=window,
+        )
+
+
     def save_signal():
         chosen_indexes = listing.curselection()
         confirmed_type = signal_type.get().strip()
@@ -544,12 +671,60 @@ def open_pipe_review(app):
         else:
             save_selection()
 
+    bottom = ttk.Frame(window, padding=8)
+    bottom.pack(fill="x")
+
+    bottom = ttk.Frame(window, padding=8)
+    bottom.pack(fill="x")
+    bottom.columnconfigure(1, weight=1)
+
+    button_col = ttk.Frame(bottom)
+    button_col.grid(row=0, column=0, sticky="nw")
+
     approve_button = ttk.Button(
-        window,
+        button_col,
         text="Approve selected lines for this pipe tag",
         command=approve_linework,
     )
-    approve_button.pack(pady=8)
+    approve_button.pack(anchor="w", pady=(0, 6))
+
+    ttk.Button(
+        button_col,
+        text="Unassign selected lines from pipe tag",
+        command=unassign_selection,
+    ).pack(anchor="w")
+
+    info_frame = ttk.LabelFrame(
+        bottom, text="Selected line assignment", padding=10
+    )
+    info_frame.grid(row=0, column=1, sticky="nsew", padx=(30, 0))
+
+    info_tag  = tk.StringVar()
+    info_bore = tk.StringVar()
+    info_spec = tk.StringVar()
+
+    ttk.Label(info_frame, text="Pipe tag:").grid(
+        row=0, column=0, sticky="w"
+    )
+    ttk.Label(
+        info_frame, textvariable=info_tag,
+        font=("Consolas", 10, "bold"),
+    ).grid(row=0, column=1, sticky="w", padx=10)
+
+    ttk.Label(info_frame, text="Bore:").grid(
+        row=1, column=0, sticky="w"
+    )
+    ttk.Label(info_frame, textvariable=info_bore).grid(
+        row=1, column=1, sticky="w", padx=10
+    )
+
+    ttk.Label(info_frame, text="Specification:").grid(
+        row=2, column=0, sticky="w"
+    )
+    ttk.Label(info_frame, textvariable=info_spec).grid(
+        row=2, column=1, sticky="w", padx=10
+    )
+
 
 
     ttk.Button(
@@ -557,15 +732,7 @@ def open_pipe_review(app):
         text="Review Piping Components on approved pipes",
         command=lambda: review_pipe_components(app, window),
     ).pack(pady=5)
-    def open_connections():
-        from connection_review import open_connection_review
-        open_connection_review(app, window)
 
-    ttk.Button(
-        window,
-        text="Review candidate pipe connections",
-        command=open_connections,
-    ).pack(pady=5)
 
 def review_pipe_components(app, parent):
     folder = Path(app.latest_folder)
@@ -1067,9 +1234,103 @@ def review_pipe_components(app, parent):
         listing.selection_clear(0, "end")
         highlight()
 
+    def unassign_component():
+        selected = listing.curselection()
+        if not selected:
+            messagebox.showerror(
+                "Nothing selected",
+                "Select the component geometry you want to unassign.",
+                parent=dialog,
+            )
+            return
+
+        selected_handles = {
+            candidates[i]["handle"] for i in selected
+        }
+
+        output = folder / "pipe_components_REVIEW.csv"
+        if not output.is_file():
+            return
+
+        with output.open(newline="", encoding="utf-8-sig") as f:
+            previous = list(csv.DictReader(f))
+
+        to_remove = [
+            row for row in previous
+            if row.get("review_status", "").strip().upper()
+            == "APPROVED"
+            and {
+                h.strip().upper()
+                for h in row["geometry_handles"].split("|")
+                if h.strip()
+            } & selected_handles
+        ]
+
+        if not to_remove:
+            messagebox.showinfo(
+                "Not assigned",
+                "None of the selected geometry belongs to "
+                "an approved component.",
+                parent=dialog,
+            )
+            return
+
+        tags = ", ".join(
+            f'{r["confirmed_class"]} on {r["pipe_tag"]}'
+            for r in to_remove
+        )
+        if not messagebox.askyesno(
+            "Confirm unassign",
+            f"This will remove the following approved "
+            f"component assignment(s):\n\n{tags}\n\nContinue?",
+            parent=dialog,
+        ):
+            return
+
+        columns = (
+            "source_dxf", "pipe_tag",
+            "owner_line_handle", "component_label",
+            "geometry_handles", "confirmed_class",
+            "confirmed_uri", "review_status",
+        )
+        remove_ids = {id(r) for r in to_remove}
+        updated = [r for r in previous if id(r) not in remove_ids]
+
+        tmp = output.with_name(output.name + ".tmp")
+        try:
+            with tmp.open("w", newline="", encoding="utf-8-sig") as f:
+                writer = csv.DictWriter(f, fieldnames=columns)
+                writer.writeheader()
+                writer.writerows(updated)
+            tmp.replace(output)
+        except Exception as error:
+            messagebox.showerror(
+                "Save failed", str(error), parent=dialog
+            )
+            return
+
+        for r in to_remove:
+            for h in r["geometry_handles"].split("|"):
+                approved_component_handles.discard(h.strip().upper())
+
+        listing.selection_clear(0, "end")
+        highlight()
+        messagebox.showinfo(
+            "Unassigned",
+            f"Removed {len(to_remove)} component "
+            f"assignment(s): {tags}",
+            parent=dialog,
+        )
+
 
     ttk.Button(
         form, text="Approve selected component geometry",
         command=save,
-    ).grid(row=3, column=1, sticky="w", pady=8)
+    ).grid(row=3, column=1, sticky="w", pady=(8, 2))
+
+    ttk.Button(
+        form, text="Unassign selected component geometry",
+        command=unassign_component,
+    ).grid(row=4, column=1, sticky="w", pady=(2, 8))
+
     

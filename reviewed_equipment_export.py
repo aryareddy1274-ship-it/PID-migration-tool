@@ -13,19 +13,36 @@ from ezdxf import path as dxf_path
 from lxml import etree
 from openpyxl import load_workbook
 
-
-
 def approved_pairs(workbook_path):
-    book = load_workbook(workbook_path, read_only=True, data_only=True)
-    pairs = set()
-    for row in book.active.iter_rows(min_row=2, values_only=True):
-        if len(row) > 4:
-            class_name = str(row[3] or "").strip()
-            uri = str(row[4] or "").strip()
+    book = load_workbook(
+        workbook_path,
+        read_only=True,
+        data_only=True
+    )
+
+    try:
+        pairs = set()
+
+        for row in book.active.iter_rows(
+            min_row=2,
+            values_only=True
+        ):
+            if len(row) < 3:
+                continue
+
+            class_name = str(row[1] or "").strip()
+            uri = str(row[2] or "").strip()
+
             if class_name and uri:
                 pairs.add((class_name, uri))
-    return pairs
 
+        return pairs
+
+    finally:
+        book.close()
+
+        
+        
 def symbol_sub(parent, name, **attributes):
     return ET.SubElement(
         parent, name,
@@ -583,21 +600,9 @@ def generate_base_xml(
 
     for equipment in root.findall("Equipment"):
         tag = equipment.get("TagName", "")
-        # If tag has a hyphen, split there
-        match = re.search(r"^(.*)-([^-]+)$", tag)
-        if not match:
-            raise ValueError(f"Cannot parse tag: {tag}")
-        prefix, number = match.groups()
-
-
-        if not match:
-            raise ValueError(
-                f"Approved equipment tag needs reviewed parsing: {tag}"
-            )
-        prefix, number = match.groups()
-
         component_name = equipment.get("ComponentName")
         equipment.set("StockNumber", component_name)
+
 
         provisional = equipment.find("GenericAttributes")
         if provisional is not None:
@@ -1132,17 +1137,8 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                 raise ValueError(
                     f"Fragmented group {tag}: unverified class/URI"
                 )
-            # If tag has a hyphen, split there
-            match = re.search(r"^(.*)-([^-]+)$", tag)
-            if not match:
-                raise ValueError(f"Cannot parse tag: {tag}")
-            prefix, number = match.groups()
 
 
-            if not match:
-                raise ValueError(
-                    f"Fragmented group needs reviewed tag parsing: {tag}"
-                )
             if not raw_handles or len(raw_handles) != len(set(raw_handles)):
                 raise ValueError(
                     f"Fragmented group {tag}: missing/duplicate handles"
@@ -1195,19 +1191,15 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
             )
             catalogue.append(definition)
 
-            prefix, number = match.groups()
             equipment.set("StockNumber", component_name)
             provisional = equipment.find("GenericAttributes")
             if provisional is not None:
                 equipment.remove(provisional)
 
-            frag_values = {
-                "Number": number,
-                "TagType": prefix,
-                "_component_name": component_name,
-            }
+            frag_values = {"_component_name": component_name}
             tag_rec = tag_records_by_name.get(tag, {})
             frag_values.update({k: v for k, v in tag_rec.items() if v})
+
 
             
             write_attributes(equipment, "Equipment", "Equipment",
@@ -1272,25 +1264,11 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                         )
         for equipment in root.findall("Equipment"):
             tag = equipment.get("TagName", "")
-            # If tag has a hyphen, split there
-            match = re.search(r"^(.*)-([^-]+)$", tag)
-            if not match:
-                raise ValueError(f"Cannot parse tag: {tag}")
-            prefix, number = match.groups()
-
-            if not match:
-                continue
-            prefix, number = match.groups()
             component_name = equipment.get("ComponentName", "")
             class_name = equipment.get("ComponentClass", "Equipment")
-            equip_values = {
-                "Number": number,
-                "TagType": prefix,
-                "_component_name": component_name,
-            }
+            equip_values = {"_component_name": component_name}
             tag_rec = tag_records_by_name.get(tag, {})
             equip_values.update({k: v for k, v in tag_rec.items() if v})
-
 
             write_attributes(equipment, "Equipment", "Equipment",
                             equip_values, attr_defs)
@@ -1298,6 +1276,7 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
                 write_attributes(equipment, class_name, class_name,
                                 equip_values, attr_defs,
                                 exclude_sets=["DexpiAttributes"])
+
 
 
         approved_nozzles = add_approved_nozzles(
@@ -1331,7 +1310,8 @@ def export(dxf_path, review_path, mapping_path, xsd_path, output_path, attr_work
             mapping_path=mapping_path,
             add_symbol=add_symbol,
             flatten_entity=flatten_entity,
-            symbol_registry=symbol_registry
+            symbol_registry=symbol_registry,
+            tag_records_by_name=tag_records_by_name,
         )
         all_approved_handles = (
             set(handles.keys())

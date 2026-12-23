@@ -1,5 +1,4 @@
 import csv
-import re
 from collections import Counter
 from pathlib import Path
 
@@ -119,6 +118,7 @@ def add_approved_pipes(
     mapping_path=None,
     add_symbol=None,
     flatten_entity=None,
+    tag_records_by_name=None,
 ):
     review_path = Path(review_path)
     if not review_path.is_file():
@@ -188,24 +188,29 @@ def add_approved_pipes(
         if len(handles) != len(set(handles)):
             raise ValueError(f"{tag}: repeated handle in review")
 
-        # Preserve the exact source pipe tag. The numerical suffix
-        # is used only for an engineering Number attribute.
-        match = re.fullmatch(r"(.+)-(\d+)", tag)
-        if not match:
-            raise ValueError(
-                f"Pipe tag needs reviewed prefix/number parsing: {tag}"
-            )
-        fluid, number = match.groups()
 
         # Every column in the tag registry row is passed through.
         # attribute_writer picks up whichever ones match a source_field
         # in PID Attributes.xlsx — no column names hardcoded here.
-        network_values = {
-            key: value.strip() if isinstance(value, str) else str(value or "")
+        network_values = {}
+
+        # Use all fields from the matching tag-registry record.
+        if tag_records_by_name:
+            registry_record = tag_records_by_name.get(tag, {})
+
+            network_values.update({
+                key: str(value).strip() if value is not None else ""
+                for key, value in registry_record.items()
+                if key
+            })
+
+        # Preserve the existing reviewed values.
+        network_values.update({
+            key: str(value).strip() if value is not None else ""
             for key, value in row.items()
-        }
-        network_values["Fluid"] = fluid
-        network_values["Number"] = number
+            if key
+        })
+
         network_values["Bore_mm"] = bore
         network_values["Specification"] = specification
                 
@@ -353,14 +358,6 @@ def add_approved_pipes(
                 if group.get("Set")
                 == "PipingNetworkSystem"
             )
-            etree.SubElement(
-                network_generic, "GenericAttribute",
-                Name="Size", Format="string",
-                Value=f"{single_bore:g}", Units="mm",
-            )
-            network_generic.set(
-                "Number", str(len(network_generic))
-            )
 
             etree.SubElement(
                 system, "NominalDiameter",
@@ -407,15 +404,16 @@ def add_approved_components(
     try:
         allowed = {
             (
-                "".join(filter(str.isalnum, str(row[3] or "")))
+                "".join(filter(str.isalnum, str(row[1] or "")))
                 .casefold(),
-                str(row[4] or "").strip(),
+                str(row[2] or "").strip(),
             )
             for row in book.active.iter_rows(
                 min_row=2, values_only=True
             )
-            if len(row) >= 5 and row[3] and row[4]
+            if len(row) >= 3 and row[1] and row[2]
         }
+
     finally:
         book.close()
 
@@ -503,9 +501,9 @@ def add_approved_components(
                 )
             entity = by_handle.get(handle)
             if entity is None:
-                raise ValueError(
-                    f"Component DXF handle absent: {handle}"
-                )
+                print(f"WARNING: Component DXF handle absent: {handle} — skipping")
+                continue
+
             entities.append(entity)
 
         # Every approved single-block INSERT uses the same registry,
@@ -538,10 +536,14 @@ def add_approved_components(
                 part for part in paths if len(part) >= 2
             ]
             if not paths:
-                raise ValueError(
-                    f"Component row {row_number}: no supported "
-                    "drawable DXF geometry"
+                print(
+                    f"WARNING: Component row {row_number} "
+                    f"({row.get('confirmed_class','?')} on "
+                    f"{row.get('pipe_tag','?')}): "
+                    "all handles missing from DXF — skipping"
                 )
+                continue
+
 
             points = [
                 point for part in paths for point in part

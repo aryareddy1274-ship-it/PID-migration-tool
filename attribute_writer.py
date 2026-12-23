@@ -72,17 +72,49 @@ def _fill(template, values):
 
 
 def _resolve(row, values):
-    source_field  = row.get("source_field",  "")
+    source_field = row.get("source_field", "")
     default_value = row.get("default_value", "")
 
+    def normalize(name):
+        return "".join(
+            character for character in str(name).casefold()
+            if character.isalnum()
+        )
+
     if source_field:
-        raw = values.get(source_field, "")
+        normalized_source = normalize(source_field)
+
+        matches = [
+            value
+            for key, value in values.items()
+            if normalize(key) == normalized_source
+        ]
+
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous source field: {source_field}"
+            )
+
+        raw = matches[0] if matches else ""
+
         if raw:
-            value = _fill(str(raw), values) if "{" in str(raw) else str(raw)
+            value = (
+                _fill(str(raw), values)
+                if "{" in str(raw)
+                else str(raw)
+            )
         else:
-            value = _fill(default_value, values) if default_value else None
+            value = (
+                _fill(default_value, values)
+                if default_value
+                else None
+            )
     else:
-        value = _fill(default_value, values) if default_value else None
+        value = (
+            _fill(default_value, values)
+            if default_value
+            else None
+        )
 
     return value or None
 
